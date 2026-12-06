@@ -1,18 +1,39 @@
 /* 账号：邮箱验证码登录 + 会话管理 + 页头入口。
  * 登录完全可选；不登录时本站一切照旧，这个文件只往页头放一个「登录」按钮，再按页面里预留的位置
  * （.cnm-nudge-slot[data-nudge]）放可关闭的登录提示，别的什么都不做。
+ * 接口地址不写死：运行时读取站点根目录 config.json 的 apiBase；没配就不显示登录入口、不发请求。
  * 会话令牌存在 localStorage 的 cnmAuth.v1；云同步见 assets/sync.js。window.CnmAccount。 */
 (function () {
   'use strict';
   var SESSION_KEY = 'cnmAuth.v1';
-  var DEFAULT_API = 'https://api.math.pansgo.com';
   var COOLDOWN_SEC = 60;
+  var CONFIG = null;
+  var configPromise = null;
+  var scriptSrc = (document.currentScript && document.currentScript.src) || '';
+  var CONFIG_URL = scriptSrc ? new URL('../config.json', scriptSrc).href : '/config.json';
 
-  /* 接口地址：灰度时可在控制台 localStorage.setItem('cnmApiBase', 'https://xxx.workers.dev') 覆盖。 */
+  /* config.json 只含公开配置；apiBase 可以是完整地址，也可以是 /api 这种同源前缀。 */
+  function loadConfig() {
+    if (configPromise) return configPromise;
+    configPromise = fetch(CONFIG_URL, { cache: 'no-store' }).then(function (res) {
+      if (!res.ok) throw new Error('config_http_' + res.status);
+      return res.json();
+    }).then(function (data) {
+      CONFIG = data && typeof data === 'object' ? data : {};
+      return CONFIG;
+    }).catch(function () {
+      configPromise = null; /* 配置没读到，下次请求或刷新再试 */
+      CONFIG = CONFIG || {};
+      return CONFIG;
+    });
+    return configPromise;
+  }
+
   function apiBase() {
-    var v = window.CNM_API_BASE || lsGet('cnmApiBase') || DEFAULT_API;
+    var v = (CONFIG && CONFIG.apiBase) || '';
     return String(v).replace(/\/+$/, '');
   }
+  function apiConfigured() { return !!apiBase(); }
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } }
   function lsRemove(k) { try { localStorage.removeItem(k); } catch (e) { /* 隐私模式 */ } }
@@ -24,7 +45,7 @@
     } catch (e) { /* 损坏当作没登录 */ }
     return null;
   }
-  function isLoggedIn() { return !!readSession(); }
+  function isLoggedIn() { return apiConfigured() && !!readSession(); }
   function email() { var s = readSession(); return s ? s.email : ''; }
 
   function emitAuth() {
@@ -33,23 +54,27 @@
 
   /* 带会话令牌的请求，resolve { status, data }；网络不通时 reject。 */
   function api(method, path, body) {
-    var headers = {};
-    var s = readSession();
-    if (s) headers.Authorization = 'Bearer ' + s.token;
-    var init = { method: method, headers: headers };
-    if (body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-      init.body = JSON.stringify(body);
-      if (init.body.length < 60000) init.keepalive = true;
-    }
-    return fetch(apiBase() + path, init).then(function (res) {
-      /* 服务端滚动续期：会话被顺延后，本机记的过期时间跟着更新，否则 30 天后本机会误判已过期。 */
-      var ext = Number(res.headers && res.headers.get && res.headers.get('X-Session-Expires'));
-      var cur = readSession();
-      if (ext && cur && cur.token === (s && s.token) && ext > cur.exp) {
-        lsSet(SESSION_KEY, JSON.stringify({ token: cur.token, email: cur.email, exp: ext }));
+    return loadConfig().then(function () {
+      var base = apiBase();
+      if (!base) throw new Error('api_not_configured');
+      var headers = {};
+      var s = readSession();
+      if (s) headers.Authorization = 'Bearer ' + s.token;
+      var init = { method: method, headers: headers };
+      if (body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+        init.body = JSON.stringify(body);
+        if (init.body.length < 60000) init.keepalive = true;
       }
-      return res.json().catch(function () { return null; }).then(function (data) { return { status: res.status, data: data }; });
+      return fetch(base + path, init).then(function (res) {
+        /* 服务端滚动续期：会话被顺延后，本机记的过期时间跟着更新，否则 30 天后本机会误判已过期。 */
+        var ext = Number(res.headers && res.headers.get && res.headers.get('X-Session-Expires'));
+        var cur = readSession();
+        if (ext && cur && cur.token === (s && s.token) && ext > cur.exp) {
+          lsSet(SESSION_KEY, JSON.stringify({ token: cur.token, email: cur.email, exp: ext }));
+        }
+        return res.json().catch(function () { return null; }).then(function (data) { return { status: res.status, data: data }; });
+      });
     });
   }
 
@@ -234,10 +259,11 @@
   }
 
   function renderCode(box, address, justSent) {
+    var localMailbox = CONFIG && CONFIG.devMailbox;
     var code = h('input', { type: 'text', id: 'cnm-acc-code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '6', placeholder: '6 位验证码' });
     var mail = h('input', { type: 'checkbox', id: 'cnm-acc-mail', checked: true });
     var mkt = h('input', { type: 'checkbox', id: 'cnm-acc-mkt' });
-    var msg = h('p', { class: 'cnm-acc-msg' + (justSent ? ' ok' : ''), role: 'alert', text: justSent ? '验证码已发送，请查收邮件（也看看垃圾邮件）。' : '' });
+    var msg = h('p', { class: 'cnm-acc-msg' + (justSent ? ' ok' : ''), role: 'alert', text: justSent ? (localMailbox ? '验证码已生成，点下方「本地验证码」查看。' : '验证码已发送，请查收邮件（也看看垃圾邮件）。') : '' });
     var go = h('button', { type: 'button', class: 'cnm-primary', text: '登录' });
     var resend = h('button', { type: 'button', text: '重新发送' });
     var timerId = null;
@@ -268,16 +294,18 @@
         else { msg.className = 'cnm-acc-msg'; msg.textContent = errorText(res); resend.disabled = false; }
       }, function () { msg.className = 'cnm-acc-msg'; msg.textContent = '网络不通，请检查网络后再试。'; resend.disabled = false; });
     });
-    box.replaceChildren(
+    var parts = [
       h('h2', { id: 'cnm-acc-title', text: '输入验证码' }),
       h('p', { text: '验证码发到了 ' + address + '，10 分钟内有效。' }),
       h('label', { class: 'cnm-field', for: 'cnm-acc-code', text: '验证码' }), code,
       h('label', { class: 'cnm-check', for: 'cnm-acc-mail' }, mail, h('span', { text: '接收服务邮件（验证码、账号与同步相关通知）' })),
       h('label', { class: 'cnm-check', for: 'cnm-acc-mkt' }, mkt, h('span', { text: '接收学习资料与活动推送（营销邮件，可不选，随时可退订）' })),
       h('p', { text: '以上两项只在第一次注册时记录，已有账号登录不会改动你之前的选择。' }),
-      msg,
-      h('div', { class: 'cnm-acc-row' }, go, resend, h('button', { type: 'button', text: '换邮箱', onclick: function () { clearTimeout(timerId); renderEmail(box, address); } }))
-    );
+      msg
+    ];
+    if (localMailbox) parts.push(h('p', {}, h('a', { href: localMailbox, target: '_blank', rel: 'noopener', text: '本地验证码（调试模式）' })));
+    parts.push(h('div', { class: 'cnm-acc-row' }, go, resend, h('button', { type: 'button', text: '换邮箱', onclick: function () { clearTimeout(timerId); renderEmail(box, address); } })));
+    box.replaceChildren.apply(box, parts);
     countdown(justSent ? COOLDOWN_SEC : 0);
     code.focus();
   }
@@ -397,10 +425,18 @@
 
   window.CnmAccount = {
     isLoggedIn: isLoggedIn, email: email, api: api, requestCode: requestCode, verify: verify,
-    logout: logout, expire: expire, open: openDialog, fillNudges: fillNudges
+    logout: logout, expire: expire, open: openDialog, fillNudges: fillNudges,
+    ready: loadConfig, configured: apiConfigured, apiBase: apiBase,
+    getConfig: function () { return CONFIG || {}; }
   };
 
-  function start() { mount(); watchSlots(); }
+  function start() {
+    loadConfig().then(function () {
+      if (!apiConfigured()) return; /* 没配接口：不显示登录入口，站点其余功能照旧 */
+      mount(); watchSlots();
+      if (isLoggedIn()) emitAuth(); /* 让 sync.js 在配置就绪后启动同步 */
+    });
+  }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
   else start();
 })();

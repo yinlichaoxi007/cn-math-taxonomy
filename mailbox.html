@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>本地验证码信箱</title>
+<style>
+  :root { color-scheme: light; --brand:#0f6e62; --line:#e3e6ed; --muted:#5c6370; --bg:#f6f8fa; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:28px 16px 48px; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; color:#17191f; background:var(--bg); line-height:1.55; }
+  main { max-width:860px; margin:0 auto; }
+  h1 { font-size:1.35rem; margin:0 0 6px; }
+  .lead { margin:0 0 18px; color:var(--muted); font-size:.92rem; }
+  .bar { display:flex; gap:8px; flex-wrap:wrap; margin:0 0 16px; }
+  input { flex:1 1 220px; min-height:42px; padding:0 12px; font:inherit; border:1px solid var(--line); border-radius:10px; background:#fff; }
+  button { min-height:42px; padding:0 16px; font:inherit; font-weight:650; border:1px solid var(--brand); border-radius:10px; background:var(--brand); color:#fff; cursor:pointer; }
+  button.ghost { background:#fff; color:var(--brand); }
+  .list { display:grid; gap:10px; }
+  .mail { padding:14px 16px; background:#fff; border:1px solid var(--line); border-radius:12px; }
+  .mail-head { display:flex; gap:10px; flex-wrap:wrap; align-items:baseline; font-size:.88rem; color:var(--muted); }
+  .code { font-size:1.5rem; font-weight:800; letter-spacing:.12em; color:var(--brand); margin:2px 0 4px; font-variant-numeric:tabular-nums; }
+  .text { white-space:pre-wrap; font-size:.9rem; margin:6px 0 0; }
+  .empty { padding:28px; text-align:center; color:var(--muted); background:#fff; border:1px dashed var(--line); border-radius:12px; }
+  .copy { margin-left:auto; min-height:30px; padding:0 10px; font-size:.8rem; }
+  @media (max-width:560px) { body { padding:18px 10px 36px; } .code { font-size:1.3rem; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>本地验证码信箱</h1>
+  <p class="lead">这是本机自托管后端的调试信箱，邮件不会真的发出去。清除浏览器数据不影响这里的记录；换邮箱登录时，验证码仍在这里查。</p>
+  <div class="bar">
+    <input id="email" type="email" placeholder="按邮箱筛选（留空看全部）" autocomplete="off">
+    <button id="refresh" type="button">刷新</button>
+    <button id="clear-filter" class="ghost" type="button">看全部</button>
+  </div>
+  <div id="list" class="list"><div class="empty">正在读取……</div></div>
+</main>
+<script>
+(function () {
+  'use strict';
+  var list = document.getElementById('list');
+  var email = document.getElementById('email');
+  var timer = null;
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+  function when(ms) {
+    var d = new Date(Number(ms) || 0);
+    var p = function (n) { return n < 10 ? '0' + n : '' + n; };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+  function render(mails) {
+    if (!mails || !mails.length) {
+      list.innerHTML = '<div class="empty">没有邮件。先去登录框点「发送验证码」，再回来刷新。</div>';
+      return;
+    }
+    list.innerHTML = mails.map(function (m) {
+      var code = m.code ? '<div class="code">' + esc(m.code) + '</div>' : '';
+      return '<article class="mail">' +
+        '<div class="mail-head"><span>' + esc(m.email) + '</span><span>' + esc(when(m.created_at)) + '</span>' +
+        (m.code ? '<button type="button" class="ghost copy" data-code="' + esc(m.code) + '">复制验证码</button>' : '') +
+        '</div>' + code +
+        '<div class="text">' + esc(m.text) + '</div>' +
+        '</article>';
+    }).join('');
+  }
+  function load() {
+    var q = email.value.trim();
+    var url = '/api/mailbox?limit=50' + (q ? '&email=' + encodeURIComponent(q) : '');
+    fetch(url, { cache: 'no-store' }).then(function (res) { return res.json(); }).then(function (data) {
+      render((data && data.mails) || []);
+    }).catch(function () {
+      list.innerHTML = '<div class="empty">本地后端没连上。确认终端里的服务还在运行。</div>';
+    });
+  }
+  document.getElementById('refresh').addEventListener('click', load);
+  document.getElementById('clear-filter').addEventListener('click', function () { email.value = ''; load(); });
+  email.addEventListener('keydown', function (e) { if (e.key === 'Enter') load(); });
+  list.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-code]');
+    if (!btn) return;
+    var code = btn.getAttribute('data-code');
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(code).then(function () { btn.textContent = '已复制'; }, function () {});
+    }
+  });
+  load();
+  timer = setInterval(load, 5000);
+  window.addEventListener('beforeunload', function () { clearInterval(timer); });
+})();
+</script>
+</body>
+</html>
