@@ -144,6 +144,8 @@ self.addEventListener('fetch', function (event) {
   if (url.pathname === '/sw.js') return;
   /* 站点配置必须每次走网络，不缓存，改 config.json 后刷新就生效。 */
   if (url.pathname === '/config.json' || url.pathname.slice(-12) === '/config.json') return;
+  /* 同源 API 不缓存：/sync 带 Authorization，缓存会串账号 / 读到旧数据。 */
+  if (url.pathname === '/api' || url.pathname.indexOf('/api/') === 0) return;
   if (req.mode === 'navigate') {
     event.respondWith(networkFirst(req, true, abs('./')));
     return;

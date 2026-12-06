@@ -1,11 +1,11 @@
 {
   "host": "127.0.0.1",
-  "port": 8787,
-  "siteRoot": ".",
+  "port": 8123,
+  "siteRoot": "dist",
   "dbFile": "var/local.db",
   "allowedOrigins": [
-    "http://127.0.0.1:8787",
-    "http://localhost:8787"
+    "http://127.0.0.1:8123",
+    "http://localhost:8123"
   ],
   "otpPepper": "cnm-local-pepper-change-me",
   "autoOpenBrowser": true

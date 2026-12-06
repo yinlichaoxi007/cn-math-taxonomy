@@ -196,19 +196,32 @@ async function serveStatic(req, res, url) {
   if (blocked) {
     res.writeHead(403); res.end('forbidden'); return;
   }
-  let filePath = path.resolve(SITE_ROOT, '.' + pathname);
-  const rootPrefix = (SITE_ROOT.endsWith(path.sep) ? SITE_ROOT : SITE_ROOT + path.sep).toLowerCase();
-  if (filePath !== SITE_ROOT && !filePath.toLowerCase().startsWith(rootPrefix)) {
-    res.writeHead(403); res.end('forbidden'); return;
+  let filePath;
+  if (pathname === '/mailbox.html' || pathname === '/config.json') {
+    /* 信箱页和公开配置在主仓根目录，dist 里没有；单独放行。 */
+    filePath = path.join(ROOT, pathname.slice(1));
+  } else {
+    filePath = path.resolve(SITE_ROOT, '.' + pathname);
+    const rootPrefix = (SITE_ROOT.endsWith(path.sep) ? SITE_ROOT : SITE_ROOT + path.sep).toLowerCase();
+    if (filePath !== SITE_ROOT && !filePath.toLowerCase().startsWith(rootPrefix)) {
+      res.writeHead(403); res.end('forbidden'); return;
+    }
   }
 
   let stat;
   try {
     stat = await fs.promises.stat(filePath);
   } catch (e) {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('404');
-    return;
+    /* 兼容 /kp/<id> 这类无后缀的干净 URL：失败时再试同名 .html。 */
+    const alt = filePath + '.html';
+    try {
+      stat = await fs.promises.stat(alt);
+      filePath = alt;
+    } catch (e2) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('404');
+      return;
+    }
   }
   if (stat.isDirectory()) {
     if (!url.pathname.endsWith('/')) {

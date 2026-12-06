@@ -2,8 +2,10 @@
 
 这个分支从 `pre-split-2026-11-25` 取出拆仓前的完整站点源码（页面 + `api/` Worker + 数据），在本地补了两件事：
 
-1. 登录接口改由根目录 `config.json` 的 `apiBase` 决定，不再写死上游地址。
+1. 登录接口改由根目录 `config.json` 的 `apiBase` 决定，不再写死上游地址，也不再使用 `api-config.js`。
 2. 新增 `local/server.mjs`：同一端口提供静态站点和 `/api`，复用 `api/worker.js` 的路由与校验，只把 D1 换成 SQLite 文件、把发信换成本地验证码信箱。
+
+分支直接建在原仓库 `D:\project\cn-math-taxonomy`，不另建工作树；远端是使用者自己的 fork，不会影响上游。
 
 ## 启动
 
@@ -19,7 +21,16 @@
 node local/server.mjs
 ```
 
-默认打开 `http://127.0.0.1:8787/`，验证码信箱是 `http://127.0.0.1:8787/mailbox.html`。只监听本机回环地址，不对外网开放。
+默认打开 `http://127.0.0.1:8123/`，验证码信箱是 `http://127.0.0.1:8123/mailbox.html`。只监听本机回环地址，不对外网开放。
+
+端口固定为 `8123`，和用户原来访问的站点一致。浏览器 localStorage 按「协议 + 主机 + 端口」隔离，换端口会看不到原来的孩子档案、诊断记录和错题本，所以不要随意改端口。
+
+## 当前服务的内容
+
+- `siteRoot` 指向 `dist/`：保留最新题库（4231 个知识点 / 17092 道题）和 4243 个 `kp/` 知识点页面。
+- `local/server.mjs` 额外把仓库根目录的 `config.json`、`mailbox.html` 暴露在站点根路径，`dist/` 里不需要再放这两份文件。
+- `dist/launch.ps1` 已改为：站点没起时优先运行 `..\local\server.mjs --no-open`，找不到 Node 后端才回退旧的 `serve.py`。
+- 页面里的旧 `assets/api-config.js` 引用已删除，`dist/assets/account.js` 改为运行时 `fetch('/config.json')`。
 
 ## 配置
 
@@ -42,17 +53,18 @@ node local/server.mjs
 ```json
 {
   "host": "127.0.0.1",
-  "port": 8787,
-  "siteRoot": ".",
+  "port": 8123,
+  "siteRoot": "dist",
   "dbFile": "var/local.db",
-  "allowedOrigins": ["http://127.0.0.1:8787", "http://localhost:8787"],
+  "allowedOrigins": ["http://127.0.0.1:8123", "http://localhost:8123"],
   "otpPepper": "cnm-local-pepper-change-me",
   "autoOpenBrowser": true
 }
 ```
 
-- `dbFile`：SQLite 文件位置，相对分支根目录；默认 `var/local.db`，已在 `.gitignore` 里。
-- `allowedOrigins`：API 的 CORS 白名单；端口改了就同步改，或让默认的 127.0.0.1/localhost 条目兜底。
+- `siteRoot`：静态站点目录，相对仓库根目录；当前是 `dist`。
+- `dbFile`：SQLite 文件位置，相对仓库根目录；默认 `var/local.db`，已在 `.gitignore` 里。
+- `allowedOrigins`：API 的 CORS 白名单；端口改了就同步改。
 - `otpPepper`：本地验证码哈希的盐，改掉后旧验证码失效，不影响已登录会话。
 
 ## 数据持久化
@@ -88,5 +100,5 @@ node local/server.mjs
 
 - `local/server.mjs` 复用 `api/worker.js`，所以 Worker 的限流（尤其同 IP 每小时 20 次）也保留；本机所有请求共用 127.0.0.1 这个 IP，频繁测试时可能撞限。
 - 只适合本机自用。不要把 `local/` 这套无鉴权信箱接口暴露到公网；`mailbox.html` 和 `/api/mailbox` 没有登录保护。
-- 分支数据是 `pre-split-2026-11-25` 的快照。要更新题库 / 知识点，从主仓 `main` 同步 `data/` 后再启动即可。
+- 分支数据是 `pre-split-2026-11-25` 的快照；当前实际服务的是 `dist/`（最新数据版本见 `dist/BUILD-INFO.txt`）。要从源码重建 `dist` 时，先确认构建脚本产物仍引用 `config.json` 而不是旧的 `api-config.js`。
 - 原线上接口没有被请求过；接口规范来自 tag 里的 `api/worker.js`、`api/lib.js`、`api/schema.sql` 和 `tests/test_api.js`。
