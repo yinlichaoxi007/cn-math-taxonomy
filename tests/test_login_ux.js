@@ -12,11 +12,19 @@ function test(name, fn) { fn(); passed++; console.log('  ok   ' + name); }
 
 const account = read('assets/account.js');
 
-test('页头入口是实心主色胶囊，旁带利益点，已登录显示邮箱和同步状态', () => {
+test('页头入口是实心主色胶囊，旁带利益点，已登录显示用户名或邮箱和同步状态', () => {
   assert.ok(/\.nav-link\.cnm-account-btn\{[^}]*background:var\(--brand/.test(account));
   assert.ok(account.includes('登录后换手机不丢'));
-  assert.ok(account.includes("class: 'cnm-acc-email', text: email()"));
+  assert.ok(account.includes("class: 'cnm-acc-email', text: name"));
+  assert.ok(account.includes("h('p', { text: displayName() })"));
   assert.ok(account.includes('syncShort()'));
+});
+
+test('用户名模式由 authMode 切换，用户名为空时仍走邮箱登录', () => {
+  assert.ok(account.includes("authMode() === 'username'"));
+  assert.ok(account.includes('function renderUsername(box)'));
+  assert.ok(account.includes("api('POST', '/auth/username'"));
+  assert.ok(account.includes('不需要邮箱，也不会发验证码'));
 });
 
 test('提示条与小卡：三处预留位置，各自独立的 localStorage 标记，已登录不渲染', () => {

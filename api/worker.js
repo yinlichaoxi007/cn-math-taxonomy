@@ -7,7 +7,7 @@
  * 会话令牌走 Authorization: Bearer，只存 SHA-256 哈希；验证码只存哈希，日志不打明文（MAIL_DRY_RUN 除外）。 */
 import {
   DEFAULT_ALLOWED_ORIGINS, OTP_TTL_MS, SESSION_TTL_MS, SESSION_RENEW_BELOW_MS, HOUR_MS,
-  isDataset, normalizeEmail, generateOtp, hashOtp, timingSafeEqual, otpUsable, rateLimit,
+  isDataset, normalizeEmail, normalizeUsername, USERNAME_PREFIX, generateOtp, hashOtp, timingSafeEqual, otpUsable, rateLimit,
   generateToken, hashToken, parseBearer, originAllowed, validatePayload, parseBase, isDigestToken
 } from './lib.js';
 import { createMailer } from './mail.js';
@@ -15,6 +15,11 @@ import { sendWeeklyDigests } from './digest.js';
 
 const MAX_BODY_CHARS = 1200000;
 const REQUEST_OK_MESSAGE = '如果邮箱填写无误，验证码已发送，请在 10 分钟内查收（也看看垃圾邮件）。';
+
+/* 只有显式设成 username 才开本地用户名模式；云端/缺省一律邮箱。 */
+function authMode(env) {
+  return String((env && env.AUTH_MODE) || 'email').toLowerCase() === 'username' ? 'username' : 'email';
+}
 
 function json(body, status, headers) {
   return new Response(JSON.stringify(body), {
@@ -59,10 +64,16 @@ async function authenticate(request, env, now) {
     expiresAt = now + SESSION_TTL_MS;
     await env.DB.prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?').bind(expiresAt, tokenHash).run();
   }
-  return { tokenHash, userId: row.user_id, email: row.email, expiresAt, mailConsent: row.mail_consent, mktConsent: row.mkt_consent };
+  const username = row.email.indexOf(USERNAME_PREFIX) === 0 ? row.email.slice(USERNAME_PREFIX.length) : null;
+  return {
+    tokenHash, userId: row.user_id, dbEmail: row.email, username,
+    email: username || row.email,
+    expiresAt, mailConsent: row.mail_consent, mktConsent: row.mkt_consent
+  };
 }
 
 async function requestCode(request, env, deps, now) {
+  if (authMode(env) !== 'email') return fail(404, 'not_found');
   const parsed = await readJson(request);
   if (parsed.error) return fail(400, parsed.error);
   const email = normalizeEmail(parsed.value.email);
@@ -98,6 +109,7 @@ async function requestCode(request, env, deps, now) {
 }
 
 async function verify(request, env, now) {
+  if (authMode(env) !== 'email') return fail(404, 'not_found');
   const parsed = await readJson(request);
   if (parsed.error) return fail(400, parsed.error);
   const body = parsed.value;
@@ -134,6 +146,34 @@ async function verify(request, env, now) {
   await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
     .bind(await hashToken(token), user.id, now, expiresAt).run();
   return json({ token, expires_at: expiresAt, email, is_new: isNew });
+}
+
+/* 本地用户名登录：不验证邮箱、不发验证码，用户名只做档案隔离。
+ * 云端不启用这个模式（AUTH_MODE 缺省 email），所以用户名账号也不会出现在线上。 */
+async function usernameLogin(request, env, now) {
+  if (authMode(env) !== 'username') return fail(404, 'not_found');
+  const parsed = await readJson(request);
+  if (parsed.error) return fail(400, parsed.error);
+  const username = normalizeUsername(parsed.value.username);
+  if (!username) return fail(400, 'invalid_username', '用户名需要 2–24 个字符，只能用文字、数字、下划线或短横线。');
+
+  const dbEmail = USERNAME_PREFIX + username.key;
+  let user = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(dbEmail).first();
+  let isNew = false;
+  if (!user) {
+    const created = await env.DB.prepare(
+      'INSERT OR IGNORE INTO users (email, created_at, mail_consent, mkt_consent) VALUES (?, ?, 0, 0)'
+    ).bind(dbEmail, now).run();
+    isNew = created.meta.changes === 1;
+    user = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(dbEmail).first();
+  }
+  if (!user) return fail(500, 'server_error', '用户名账号创建失败，请重试。');
+
+  const token = generateToken();
+  const expiresAt = now + SESSION_TTL_MS;
+  await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
+    .bind(await hashToken(token), user.id, now, expiresAt).run();
+  return json({ token, expires_at: expiresAt, email: username.name, username: username.name, auth_mode: 'username', is_new: isNew });
 }
 
 async function syncGet(env, session) {
@@ -237,6 +277,7 @@ export function createHandler(overrides) {
 
       if (path === '/auth/request-code' && method === 'POST') return done(await requestCode(request, env, deps, now));
       if (path === '/auth/verify' && method === 'POST') return done(await verify(request, env, now));
+      if (path === '/auth/username' && method === 'POST') return done(await usernameLogin(request, env, now));
       if (path === '/digest/unsub' && method === 'GET') return done(await digestUnsub(url, env));
       if (path === '/admin/digest/run') return done(await adminDigestRun(request, url, env, deps, now));
 
@@ -247,7 +288,7 @@ export function createHandler(overrides) {
       headers['X-Session-Expires'] = String(session.expiresAt);
 
       if (path === '/auth/me' && method === 'GET') {
-        return done(json({ email: session.email, expires_at: session.expiresAt, mail_consent: !!session.mailConsent, mkt_consent: !!session.mktConsent }));
+        return done(json({ email: session.email, username: session.username || null, auth_mode: session.username ? 'username' : 'email', expires_at: session.expiresAt, mail_consent: !!session.mailConsent, mkt_consent: !!session.mktConsent }));
       }
       if (path === '/auth/logout' && method === 'POST') {
         await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(session.tokenHash).run();

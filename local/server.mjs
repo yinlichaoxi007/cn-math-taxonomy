@@ -3,7 +3,7 @@
  * API 直接复用 api/worker.js（与线上 Worker 同一套路由和校验），只替换两处：
  *   - D1 → 本机 SQLite 文件（默认 var/local.db）
  *   - 发信 → 写 local_mail 表并在终端打印验证码；网页 /mailbox.html 可查
- * 监听 127.0.0.1，仅本机使用。配置见根目录 config.json 的 server 段。 */
+ * 监听 127.0.0.1，仅本机使用。服务配置见 local/config.json；登录模式 authMode 优先读它，缺省读根目录 config.json。 */
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
@@ -27,6 +27,12 @@ try {
   die('读取 config.json 失败：' + e.message);
 }
 const serverCfg = config.server || config;
+let publicConfig = {};
+try {
+  publicConfig = JSON.parse(fs.readFileSync(path.join(ROOT, 'config.json'), 'utf8'));
+} catch (e) { /* 没有公开配置就按默认邮箱模式 */ }
+const AUTH_MODE = String(serverCfg.authMode || publicConfig.authMode || 'email').toLowerCase();
+if (AUTH_MODE !== 'email' && AUTH_MODE !== 'username') die('authMode 只能是 email 或 username。');
 const HOST = serverCfg.host || '127.0.0.1';
 const PORT = Number(serverCfg.port) || 8787;
 const SITE_ROOT = path.resolve(ROOT, serverCfg.siteRoot || '.');
@@ -88,6 +94,7 @@ const { createHandler } = await import(pathToFileURL(path.join(ROOT, 'api', 'wor
 const handler = createHandler({ sendMail: localSendMail, now: () => Date.now() });
 const env = {
   DB: d1,
+  AUTH_MODE,
   ALLOWED_ORIGINS: Array.from(allowedOrigins).join(','),
   OTP_PEPPER,
   MAIL_DRY_RUN: '0'
@@ -266,7 +273,8 @@ server.on('error', (e) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log('知识图谱本地版：http://' + HOST + ':' + PORT + '/');
+  console.log('本地版：http://' + HOST + ':' + PORT + '/');
+  console.log('登录模式：' + (AUTH_MODE === 'username' ? '用户名（本地，仅用于区分档案）' : '邮箱验证码'));
   console.log('本地验证码信箱：http://' + HOST + ':' + PORT + '/mailbox.html');
   console.log('数据库文件：' + DB_FILE);
   console.log('按 Ctrl+C 停止。');

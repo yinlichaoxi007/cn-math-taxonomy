@@ -24,6 +24,8 @@ database_name = "math-pansgo"
 database_id = "9c88e932-92d6-4d38-9cf9-08196908f212"
 
 [vars]
+# 云端必须邮箱验证码；不要改成 username。本地版由 local/config.json 和根目录 config.json 控制。
+AUTH_MODE = "email"
 # 允许的前端来源，逗号分隔；支持 https://*.xxx.pages.dev 形式的子域通配（灰度预览用）。
 ALLOWED_ORIGINS = "https://math.pansgo.com,https://cn-math-taxonomy.pages.dev,https://*.cn-math-taxonomy.pages.dev"
 MAIL_FROM = "知识图谱 <noreply@math.pansgo.com>"

@@ -1,4 +1,5 @@
 {
+  "authMode": "username",
   "apiBase": "/api",
   "devMailbox": "/mailbox.html"
 }

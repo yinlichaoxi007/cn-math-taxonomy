@@ -1,4 +1,4 @@
-/* 账号：邮箱验证码登录 + 会话管理 + 页头入口。
+/* 账号：邮箱验证码 / 本地用户名登录 + 会话管理 + 页头入口。
  * 登录完全可选；不登录时本站一切照旧，这个文件只往页头放一个「登录」按钮，再按页面里预留的位置
  * （.cnm-nudge-slot[data-nudge]）放可关闭的登录提示，别的什么都不做。
  * 接口地址不写死：运行时读取站点根目录 config.json 的 apiBase；没配就不显示登录入口、不发请求。
@@ -34,6 +34,8 @@
     return String(v).replace(/\/+$/, '');
   }
   function apiConfigured() { return !!apiBase(); }
+  /* 登录模式由 config.json 的 authMode 决定；缺省是 email，云端部署不要改成 username。 */
+  function authMode() { return String((CONFIG && CONFIG.authMode) || 'email').toLowerCase() === 'username' ? 'username' : 'email'; }
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } }
   function lsRemove(k) { try { localStorage.removeItem(k); } catch (e) { /* 隐私模式 */ } }
@@ -41,12 +43,14 @@
   function readSession() {
     try {
       var s = JSON.parse(lsGet(SESSION_KEY));
-      if (s && typeof s.token === 'string' && typeof s.email === 'string' && Number(s.exp) > Date.now()) return s;
+      if (s && typeof s.token === 'string' && (typeof s.email === 'string' || typeof s.username === 'string') && Number(s.exp) > Date.now()) return s;
     } catch (e) { /* 损坏当作没登录 */ }
     return null;
   }
   function isLoggedIn() { return apiConfigured() && !!readSession(); }
-  function email() { var s = readSession(); return s ? s.email : ''; }
+  /* 同步引擎只认一个稳定的账号标识；用户名模式下用用户名，邮箱模式下用邮箱。 */
+  function email() { var s = readSession(); return s ? (s.email || s.username || '') : ''; }
+  function displayName() { var s = readSession(); return s ? (s.username || s.email || '') : ''; }
 
   function emitAuth() {
     try { window.dispatchEvent(new CustomEvent('cnm:auth', { detail: { loggedIn: isLoggedIn(), email: email() } })); } catch (e) { /* 老浏览器 */ }
@@ -71,7 +75,7 @@
         var ext = Number(res.headers && res.headers.get && res.headers.get('X-Session-Expires'));
         var cur = readSession();
         if (ext && cur && cur.token === (s && s.token) && ext > cur.exp) {
-          lsSet(SESSION_KEY, JSON.stringify({ token: cur.token, email: cur.email, exp: ext }));
+          lsSet(SESSION_KEY, JSON.stringify({ token: cur.token, email: cur.email, username: cur.username, exp: ext }));
         }
         return res.json().catch(function () { return null; }).then(function (data) { return { status: res.status, data: data }; });
       });
@@ -83,6 +87,17 @@
     return api('POST', '/auth/verify', { email: address, code: code, mail_consent: !!mailConsent, mkt_consent: !!mktConsent }).then(function (res) {
       if (res.status === 200 && res.data && res.data.token) {
         lsSet(SESSION_KEY, JSON.stringify({ token: res.data.token, email: res.data.email || address, exp: res.data.expires_at }));
+        emitAuth();
+      }
+      return res;
+    });
+  }
+  /* 本地用户名模式：不发验证码、不要求邮箱；用户名只用于区分本机档案，不是密码。 */
+  function usernameLogin(name) {
+    return api('POST', '/auth/username', { username: name }).then(function (res) {
+      if (res.status === 200 && res.data && res.data.token) {
+        var username = res.data.username || res.data.email || name;
+        lsSet(SESSION_KEY, JSON.stringify({ token: res.data.token, username: username, email: res.data.email || username, exp: res.data.expires_at }));
         emitAuth();
       }
       return res;
@@ -163,6 +178,8 @@
   var returnFocus = null;
   var syncStatus = { state: 'idle', at: 0, message: '' };
 
+  function syncPlace() { return authMode() === 'username' ? '本地服务' : '云端'; }
+
   function syncText() {
     var st = syncStatus.state;
     if (st === 'syncing') return '同步中……';
@@ -191,16 +208,17 @@
     button.className = 'nav-link cnm-account-btn' + (on ? ' cnm-on' : '');
     button.textContent = '';
     if (on) {
+      var name = displayName();
       dot = h('span', { class: 'cnm-dot', 'data-s': syncStatus.state === 'syncing' ? 'syncing' : (syncStatus.state === 'error' ? 'error' : 'ok'), 'aria-hidden': 'true' });
       button.appendChild(dot);
-      button.appendChild(h('span', { class: 'cnm-acc-email', text: email() }));
-      button.setAttribute('aria-label', '账号：' + email());
+      button.appendChild(h('span', { class: 'cnm-acc-email', text: name }));
+      button.setAttribute('aria-label', '账号：' + name);
     } else {
       button.textContent = '登录';
       button.removeAttribute('aria-label');
     }
-    button.title = on ? email() + ' · ' + syncText() : '登录后可在多台设备间同步档案和错题（可选）';
-    hint.textContent = on ? syncShort() : '登录后换手机不丢';
+    button.title = on ? displayName() + ' · ' + syncText() : (authMode() === 'username' ? '本地用户名登录，用来区分档案' : '登录后可在多台设备间同步档案和错题（可选）');
+    hint.textContent = on ? syncShort() : (authMode() === 'username' ? '本地用户名登录' : '登录后换手机不丢');
   }
 
   function closeDialog() {
@@ -219,7 +237,9 @@
     mask = h('div', { class: 'cnm-acc-mask', onclick: function (e) { if (e.target === mask) closeDialog(); } }, box);
     document.body.appendChild(mask);
     document.addEventListener('keydown', onKey, true);
-    if (isLoggedIn()) renderAccount(box); else renderEmail(box, '');
+    if (isLoggedIn()) renderAccount(box);
+    else if (authMode() === 'username') renderUsername(box);
+    else renderEmail(box, '');
   }
 
   function errorText(res) {
@@ -230,6 +250,35 @@
     }
     if (d && d.message) return d.message;
     return '服务暂时不可用，请稍后再试。';
+  }
+
+  function renderUsername(box) {
+    var input = h('input', { type: 'text', id: 'cnm-acc-username', autocomplete: 'username', maxlength: '24', placeholder: '例如：小明妈妈', value: '' });
+    var msg = h('p', { class: 'cnm-acc-msg', role: 'alert' });
+    var go = h('button', { type: 'button', class: 'cnm-primary', text: '登录 / 创建' });
+    function submit() {
+      var name = input.value.trim();
+      if (name.length < 2 || name.length > 24) { msg.className = 'cnm-acc-msg'; msg.textContent = '用户名需要 2–24 个字符。'; return; }
+      if (!/^[\p{L}\p{N}_-]+$/u.test(name)) { msg.className = 'cnm-acc-msg'; msg.textContent = '用户名只能用文字、数字、下划线或短横线。'; return; }
+      go.disabled = true;
+      msg.className = 'cnm-acc-msg';
+      msg.textContent = '登录中……';
+      usernameLogin(name).then(function (res) {
+        if (res.status === 200 && res.data && res.data.token) { closeDialog(); return; }
+        msg.textContent = res.data && res.data.message ? res.data.message : '登录没成功，请稍后再试。';
+        go.disabled = false;
+      }, function () { msg.textContent = '本地服务没连上，请确认它还在运行。'; go.disabled = false; });
+    }
+    go.addEventListener('click', submit);
+    input.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
+    box.replaceChildren(
+      h('h2', { id: 'cnm-acc-title', text: '用户名登录' }),
+      h('p', { text: '这是本地版：用户名只用来区分档案，不需要邮箱，也不会发验证码。用户名不是密码，只适合在自己电脑上使用。' }),
+      h('p', { text: '第一次输入的新用户名会自动创建；之后用同一个用户名登录，就能同步自己的档案、诊断记录和错题本。' }),
+      h('label', { class: 'cnm-field', for: 'cnm-acc-username', text: '用户名' }), input, msg,
+      h('div', { class: 'cnm-acc-row' }, go, h('button', { type: 'button', text: '取消', onclick: closeDialog }))
+    );
+    input.focus();
   }
 
   function renderEmail(box, initial) {
@@ -251,7 +300,7 @@
     input.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
     box.replaceChildren(
       h('h2', { id: 'cnm-acc-title', text: '登录 / 注册' }),
-      h('p', { text: '用邮箱收一个验证码就能登录，没有密码。登录后，孩子档案、诊断记录、错题本和期末计划会同步到云端，换手机或电脑也能接着用。不登录也能完整使用全部功能。' }),
+      h('p', { text: '用邮箱收一个验证码就能登录，没有密码。登录后，孩子档案、诊断记录、错题本和期末计划会同步到' + syncPlace() + '，换手机或电脑也能接着用。不登录也能完整使用全部功能。' }),
       h('label', { class: 'cnm-field', for: 'cnm-acc-email', text: '邮箱' }), input, msg,
       h('div', { class: 'cnm-acc-row' }, send, h('button', { type: 'button', text: '取消', onclick: closeDialog }))
     );
@@ -317,7 +366,7 @@
     } });
     box.replaceChildren(
       h('h2', { id: 'cnm-acc-title', text: '我的账号' }),
-      h('p', { text: email() }),
+      h('p', { text: displayName() }),
       status,
       h('p', { text: '退出登录不会删除这台设备上的数据；以后再登录会继续同步。' }),
       h('div', { class: 'cnm-acc-row' }, sync,
@@ -362,16 +411,26 @@
 
   /* ------------------------------------------------------------------ 登录提示（可关闭，关闭后本机不再出现） */
 
-  var NUDGES = {
-    home: { kind: 'home', text: '登录后，孩子档案、诊断记录和错题本会同步到云端，换手机或电脑也不丢。登录可选，不登录一切照旧。' },
-    diagnose: { kind: 'card', text: '登录后，诊断记录和错题本换设备也能看。' },
-    wrongbook: { kind: 'card', text: '登录后，错题本和诊断记录换设备也能看。' }
-  };
+  function nudgeDef(name) {
+    var local = authMode() === 'username';
+    var defs = {
+      home: { kind: 'home', text: local
+        ? '登录后，孩子档案、诊断记录和错题本会同步到本地服务，清浏览器也能找回。登录可选，不登录一切照旧。'
+        : '登录后，孩子档案、诊断记录和错题本会同步到云端，换手机或电脑也不丢。登录可选，不登录一切照旧。' },
+      diagnose: { kind: 'card', text: local
+        ? '登录后，诊断记录和错题本会存到本地服务，清浏览器也能找回。'
+        : '登录后，诊断记录和错题本换设备也能看。' },
+      wrongbook: { kind: 'card', text: local
+        ? '登录后，错题本和诊断记录会存到本地服务，清浏览器也能找回。'
+        : '登录后，错题本和诊断记录换设备也能看。' }
+    };
+    return defs[name];
+  }
   function nudgeKey(name) { return 'cnmNudge.' + name; }
 
   function fillNudge(slot) {
     var name = slot.getAttribute('data-nudge');
-    var def = NUDGES[name];
+    var def = nudgeDef(name);
     slot.setAttribute('data-cnm-done', '1');
     if (!def) return;
     if (isLoggedIn()) { if (name === 'home') lsSet(nudgeKey(name), '1'); return; }
@@ -419,12 +478,13 @@
       var st = mask.querySelector('.cnm-acc-box');
       if (st && st._status) st._status.textContent = syncText();
     }
-    if (syncStatus.state === 'applied') showToast('已从云端同步了新数据', '刷新页面', function () { location.reload(); });
+    if (syncStatus.state === 'applied') showToast('已从' + syncPlace() + '同步了新数据', '刷新页面', function () { location.reload(); });
     if (syncStatus.state === 'signedout') showToast('登录已过期，本机数据都还在。要继续同步请重新登录。', '登录', openDialog);
   });
 
   window.CnmAccount = {
-    isLoggedIn: isLoggedIn, email: email, api: api, requestCode: requestCode, verify: verify,
+    isLoggedIn: isLoggedIn, email: email, name: displayName, authMode: authMode,
+    api: api, requestCode: requestCode, verify: verify, usernameLogin: usernameLogin,
     logout: logout, expire: expire, open: openDialog, fillNudges: fillNudges,
     ready: loadConfig, configured: apiConfigured, apiBase: apiBase,
     getConfig: function () { return CONFIG || {}; }

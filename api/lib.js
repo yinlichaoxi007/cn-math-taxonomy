@@ -38,6 +38,17 @@ export function normalizeEmail(raw) {
   return email;
 }
 
+/* 本地用户名模式：只用于区分档案，不是密码。保留原样显示，另给一个小写 key 做唯一约束。
+ * 用户名存进 users.email 时加这个前缀，避免和真实邮箱冲突；真实邮箱不可能含冒号。 */
+export const USERNAME_PREFIX = 'username:';
+const USERNAME_RE = /^[\p{L}\p{N}_-]{2,24}$/u;
+export function normalizeUsername(raw) {
+  if (typeof raw !== 'string') return null;
+  const name = raw.trim().normalize('NFKC');
+  if (!USERNAME_RE.test(name)) return null;
+  return { name, key: name.toLowerCase() };
+}
+
 const encoder = new TextEncoder();
 
 export async function sha256Hex(text) {

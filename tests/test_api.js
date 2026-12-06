@@ -498,6 +498,39 @@ worldTest('CORS：只放行正式站和灰度子域；预检 204；陌生来源 
   assert.ok(token);
 });
 
+test('用户名规范化：保留中文/字母，key 小写；拒绝邮箱和非法字符', async () => {
+  const L = await load('lib.js');
+  assert.deepStrictEqual(L.normalizeUsername(' 小明 '), { name: '小明', key: '小明' });
+  assert.deepStrictEqual(L.normalizeUsername('Mom'), { name: 'Mom', key: 'mom' });
+  ['a', 'a@b.com', '小明 妈妈', 'a.b', 'x'.repeat(25), '', null, 123].forEach((bad) => {
+    assert.strictEqual(L.normalizeUsername(bad), null, String(bad));
+  });
+  assert.strictEqual(L.USERNAME_PREFIX, 'username:');
+});
+
+test('用户名模式：登录/同步按用户名隔离，邮箱接口关闭；缺省模式仍走邮箱', async () => {
+  if (!sqlite) { console.log('  skip 用户名模式（需要 node:sqlite，Node ≥ 22.13）'); passed--; return; }
+  const w = await makeWorld({ AUTH_MODE: 'username' });
+  const a = await w.call('POST', '/auth/username', { username: '小明' });
+  assert.strictEqual(a.status, 200);
+  assert.strictEqual(a.data.username, '小明');
+  assert.ok(a.data.token);
+  const me = await w.call('GET', '/auth/me', undefined, { token: a.data.token });
+  assert.strictEqual(me.data.username, '小明');
+  assert.strictEqual(me.data.auth_mode, 'username');
+  assert.strictEqual((await w.call('POST', '/auth/request-code', { email: 'x@example.com' })).status, 404);
+
+  const b = await w.call('POST', '/auth/username', { username: '小红' });
+  assert.strictEqual(b.status, 200);
+  await w.call('PUT', '/sync/wrongbook', { payload: '{"owner":"a"}' }, { token: a.data.token });
+  assert.deepStrictEqual((await w.call('GET', '/sync', undefined, { token: b.data.token })).data, { datasets: {} });
+  assert.strictEqual((await w.call('POST', '/auth/username', { username: 'a@b.com' })).status, 400);
+
+  const emailWorld = await makeWorld();
+  assert.strictEqual((await emailWorld.call('POST', '/auth/username', { username: '小明' })).status, 404);
+  assert.strictEqual((await emailWorld.call('POST', '/auth/request-code', { email: 'x@example.com' })).status, 200);
+});
+
 test('默认 CORS 白名单只有正式站', async () => {
   const L = await load('lib.js');
   assert.strictEqual(L.DEFAULT_ALLOWED_ORIGINS, 'https://math.pansgo.com');
